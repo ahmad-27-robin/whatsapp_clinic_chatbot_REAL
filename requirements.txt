@@ -1,0 +1,22 @@
+# Core (needed even in mock mode)
+fastapi
+uvicorn
+python-dotenv
+requests
+pytest
+tzdata
+
+# Real mode: LLM + RAG
+langchain
+langchain-openai
+langchain-community
+langchain-text-splitters
+faiss-cpu
+
+# Real mode: Google Calendar
+google-api-python-client
+google-auth
+google-auth-oauthlib
+
+# Phase 3: Supabase
+supabase
