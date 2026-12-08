@@ -6,51 +6,76 @@ import config
 from bot.agent import ClinicAgent
 
 
-_calendar = None
-_agent: Optional[ClinicAgent] = None
-_repository = None
+_calendars = {}
+_agents = {}
+_repositories = {}
 
 
-def get_repository():
+def get_repository(clinic_id: str | None = None):
     """Use local memory only for the browser test; production uses Supabase."""
-    global _repository
-    if _repository is None:
+    clinic_id = clinic_id or config.CLINIC_ID
+    if clinic_id not in _repositories:
         if config.LOCAL_CHAT_MODE:
             from bot.local_repository import LocalRepository
 
-            _repository = LocalRepository()
+            _repositories[clinic_id] = LocalRepository(clinic_id)
         else:
             from bot.repositories import SupabaseRepository
 
-            _repository = SupabaseRepository()
-    return _repository
+            _repositories[clinic_id] = SupabaseRepository(clinic_id)
+    return _repositories[clinic_id]
 
 
-def get_calendar():
+def get_calendar(clinic_id: str | None = None, profile=None):
     """Return the local test calendar or the real Google Calendar adapter."""
-    global _calendar
-    if _calendar is None:
+    clinic_id = clinic_id or config.CLINIC_ID
+    if clinic_id not in _calendars:
+        profile = profile or get_repository(clinic_id).get_clinic_profile()
         if config.LOCAL_CHAT_MODE and not config.LOCAL_USE_GOOGLE_CALENDAR:
             from calendar_service.mock_calendar import MockCalendar
 
-            _calendar = MockCalendar()
+            _calendars[clinic_id] = MockCalendar(profile)
         else:
             from calendar_service.google_calendar import GoogleCalendar
 
-            _calendar = GoogleCalendar()
-    return _calendar
+            _calendars[clinic_id] = GoogleCalendar(profile)
+    return _calendars[clinic_id]
 
 
-def get_agent() -> ClinicAgent:
-    global _agent
-    if _agent is None:
-        _agent = ClinicAgent()
-    return _agent
+def get_agent(clinic_id: str | None = None) -> ClinicAgent:
+    clinic_id = clinic_id or config.CLINIC_ID
+    if clinic_id not in _agents:
+        _agents[clinic_id] = ClinicAgent(clinic_id)
+    return _agents[clinic_id]
+
+
+def resolve_clinic_id(whatsapp_phone_number_id: str | None) -> str:
+    if not whatsapp_phone_number_id or config.LOCAL_CHAT_MODE:
+        return config.CLINIC_ID
+
+    from bot.repositories import SupabaseRepository
+
+    directory = SupabaseRepository()
+    return (
+        directory.resolve_clinic_id(whatsapp_phone_number_id)
+        or config.CLINIC_ID
+    )
+
+
+def get_whatsapp_account(clinic_id: str | None = None):
+    clinic_id = clinic_id or config.CLINIC_ID
+    if config.LOCAL_CHAT_MODE:
+        return {
+            "phone_number_id": config.WHATSAPP_PHONE_NUMBER_ID,
+            "access_token": config.WHATSAPP_ACCESS_TOKEN,
+        }
+    return get_repository(clinic_id).get_whatsapp_account(clinic_id)
 
 
 def handle_message(phone: str, text: str, has_image: bool = False, media_id: str | None = None,
-                   provider_message_id: str | None = None) -> str:
-    response = get_agent().reply(
+                   provider_message_id: str | None = None,
+                   clinic_id: str | None = None) -> str:
+    response = get_agent(clinic_id).reply(
         phone,
         text,
         has_image=has_image,

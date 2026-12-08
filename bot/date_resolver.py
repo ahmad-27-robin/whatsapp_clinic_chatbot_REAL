@@ -17,15 +17,20 @@ WEEKDAYS = {
 }
 
 
-def clinic_today() -> date:
-    return datetime.now(ZoneInfo(config.CLINIC_TIMEZONE)).date()
+def clinic_today(timezone_name: str | None = None) -> date:
+    return datetime.now(
+        ZoneInfo(timezone_name or config.CLINIC_TIMEZONE)
+    ).date()
 
 
-def resolve_date(value: str | None) -> date | None:
+def resolve_date(
+    value: str | None,
+    timezone_name: str | None = None,
+) -> date | None:
     if not value:
         return None
     text = value.strip().lower()
-    today = clinic_today()
+    today = clinic_today(timezone_name)
     if text in {"today", "tonight"}:
         return today
     if text == "tomorrow":
@@ -46,9 +51,13 @@ def resolve_date(value: str | None) -> date | None:
     return today + timedelta(days=days_ahead)
 
 
-def resolve_window(date_from: str | None, date_to: str | None) -> tuple[str | None, str | None]:
-    start = resolve_date(date_from)
-    end = resolve_date(date_to)
+def resolve_window(
+    date_from: str | None,
+    date_to: str | None,
+    timezone_name: str | None = None,
+) -> tuple[str | None, str | None]:
+    start = resolve_date(date_from, timezone_name)
+    end = resolve_date(date_to, timezone_name)
     if start and not end:
         end = start
     return start.isoformat() if start else date_from, end.isoformat() if end else date_to

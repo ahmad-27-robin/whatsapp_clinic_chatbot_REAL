@@ -5,13 +5,29 @@ from typing import Any, Dict, Optional
 from uuid import uuid4
 
 import config
-from bot.repositories import SupabaseRepository
+from bot.clinic_profile import ClinicProfile
+from bot.repositories import HoldRPCNotInstalled, SupabaseRepository
+from calendar_service.base import (
+    CalendarAvailabilityError,
+    PUBLIC_AVAILABILITY_FAILURE_MESSAGE,
+)
+
+PUBLIC_BOOKING_FAILURE_MESSAGE = (
+    "I couldn't secure that appointment right now. Please try again shortly "
+    "or contact the clinic."
+)
 
 
 class AppointmentService:
-    def __init__(self, repository: SupabaseRepository, calendar):
+    def __init__(
+        self,
+        repository: SupabaseRepository,
+        calendar,
+        profile: ClinicProfile,
+    ):
         self.repository = repository
         self.calendar = calendar
+        self.profile = profile
 
     @staticmethod
     def parse_slot_id(slot_id: str):
@@ -22,27 +38,44 @@ class AppointmentService:
 
     def hold_slot(self, patient: Dict[str, Any], slot_id: str) -> Dict[str, Any]:
         service, slot = self.parse_slot_id(slot_id)
-        available = self.calendar.get_available_slots(service, limit=50)
+        try:
+            available = self.calendar.get_available_slots(service, limit=50)
+        except CalendarAvailabilityError:
+            return {
+                "success": False,
+                "error_code": "calendar_unavailable",
+                "error": PUBLIC_AVAILABILITY_FAILURE_MESSAGE,
+            }
         if slot not in available:
             return {"success": False, "error": "That slot is no longer available."}
 
-        end = slot + timedelta(minutes=config.APPOINTMENT_DURATION_MIN)
-        hold = self.repository.create_hold({
-            "clinic_id": config.CLINIC_ID,
-            "patient_id": patient["id"],
-            "slot_id": slot_id,
-            "service": service,
-            "slot_start": slot.isoformat(),
-            "slot_end": end.isoformat(),
-            "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=config.SLOT_HOLD_MINUTES)).isoformat(),
-        })
+        end = slot + timedelta(minutes=self.profile.appointment_duration_min)
+        try:
+            hold = self.repository.create_hold({
+                "clinic_id": self.profile.clinic_id,
+                "patient_id": patient["id"],
+                "slot_id": slot_id,
+                "service": service,
+                "slot_start": slot.isoformat(),
+                "slot_end": end.isoformat(),
+                "expires_at": (
+                    datetime.now(timezone.utc)
+                    + timedelta(minutes=self.profile.slot_hold_minutes)
+                ).isoformat(),
+            })
+        except HoldRPCNotInstalled:
+            return {
+                "success": False,
+                "error_code": "booking_unavailable",
+                "error": PUBLIC_BOOKING_FAILURE_MESSAGE,
+            }
         if not hold:
             return {"success": False, "error": "That slot is currently being held by another patient."}
         return {
             "success": True,
             "hold_id": hold["id"],
             "slot_id": slot_id,
-            "expires_in_minutes": config.SLOT_HOLD_MINUTES,
+            "expires_in_minutes": self.profile.slot_hold_minutes,
         }
 
     def create_appointment(
@@ -66,24 +99,47 @@ class AppointmentService:
             return {"success": False, "error": "The slot hold expired. Please choose another slot."}
 
         slot = datetime.fromisoformat(hold["slot_start"].replace("Z", "+00:00"))
-        available = self.calendar.get_available_slots(service, limit=50)
+        try:
+            available = self.calendar.get_available_slots(service, limit=50)
+        except CalendarAvailabilityError:
+            return {
+                "success": False,
+                "error_code": "calendar_unavailable",
+                "error": PUBLIC_AVAILABILITY_FAILURE_MESSAGE,
+            }
         comparable_slots = {candidate.replace(tzinfo=slot.tzinfo) if candidate.tzinfo is None else candidate for candidate in available}
         if slot not in comparable_slots:
             return {"success": False, "error": "That slot is no longer available."}
 
+        # Guard against double-booking: if this patient already has a live
+        # appointment at the exact same start time, don't create a duplicate.
+        existing = self.repository.list_patient_appointments(patient["id"])
+        for appt in existing:
+            try:
+                start = appt.get("slot_start")
+                if start:
+                    start_dt = datetime.fromisoformat(str(start).replace("Z", "+00:00"))
+                    if start_dt == slot:
+                        return {
+                            "success": False,
+                            "error": "You already have an appointment at that time.",
+                        }
+            except (ValueError, TypeError):
+                continue
+
         event_id = self.calendar.book_slot(service, slot, patient_name, patient["phone_number"])
         reference = f"CL-{uuid4().hex[:8].upper()}"
-        appointment_status = "pending" if config.PAYMENT_RECEIPT_REQUIRED else "confirmed"
+        appointment_status = "pending" if self.profile.payment_receipt_required else "confirmed"
         try:
             appointment = self.repository.create_appointment({
-                "clinic_id": config.CLINIC_ID,
+                "clinic_id": self.profile.clinic_id,
                 "patient_id": patient["id"],
                 "service": service,
-                "doctor": doctor or config.CLINIC_DOCTOR_NAME,
+                "doctor": doctor or self.profile.doctor_name,
                 "slot_start": hold["slot_start"],
                 "slot_end": hold["slot_end"],
                 "status": appointment_status,
-                "payment_status": "awaiting_receipt" if config.PAYMENT_RECEIPT_REQUIRED else "not_required",
+                "payment_status": "awaiting_receipt" if self.profile.payment_receipt_required else "not_required",
                 "calendar_event_id": event_id,
                 "confirmation_reference": reference,
             })
@@ -137,20 +193,27 @@ class AppointmentService:
         if not appointment:
             return {"success": False, "error": "Appointment not found."}
         service, new_slot = self.parse_slot_id(slot_id)
-        available = self.calendar.get_available_slots(service, limit=50)
+        try:
+            available = self.calendar.get_available_slots(service, limit=50)
+        except CalendarAvailabilityError:
+            return {
+                "success": False,
+                "error_code": "calendar_unavailable",
+                "error": PUBLIC_AVAILABILITY_FAILURE_MESSAGE,
+            }
         if new_slot not in available:
             return {"success": False, "error": "That new slot is no longer available."}
         event_id = self.calendar.reschedule_event(
             appointment["calendar_event_id"],
             new_slot,
-            new_slot + timedelta(minutes=config.APPOINTMENT_DURATION_MIN),
+            new_slot + timedelta(minutes=self.profile.appointment_duration_min),
         )
         updated = self.repository.update_appointment(
             appointment_id,
             patient["id"],
             {
                 "slot_start": new_slot.isoformat(),
-                "slot_end": (new_slot + timedelta(minutes=config.APPOINTMENT_DURATION_MIN)).isoformat(),
+                "slot_end": (new_slot + timedelta(minutes=self.profile.appointment_duration_min)).isoformat(),
                 "service": service,
                 "calendar_event_id": event_id,
                 "updated_at": datetime.now(timezone.utc).isoformat(),
@@ -163,7 +226,7 @@ class AppointmentService:
         if not appointment:
             return {"success": False, "error": "Appointment not found."}
         receipt = self.repository.add_receipt({
-            "clinic_id": config.CLINIC_ID,
+            "clinic_id": self.profile.clinic_id,
             "appointment_id": appointment_id,
             "patient_id": patient["id"],
             "media_id": media_id,
@@ -178,7 +241,7 @@ class AppointmentService:
 
     def handoff(self, patient: Dict[str, Any], conversation_id: str, reason: str) -> Dict[str, Any]:
         handoff = self.repository.add_handoff({
-            "clinic_id": config.CLINIC_ID,
+            "clinic_id": self.profile.clinic_id,
             "conversation_id": conversation_id,
             "patient_id": patient["id"],
             "reason": reason,

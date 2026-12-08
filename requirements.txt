@@ -16,6 +16,7 @@ faiss-cpu
 # Real mode: Google Calendar
 google-api-python-client
 google-auth
+google-auth-httplib2
 google-auth-oauthlib
 
 # Phase 3: Supabase

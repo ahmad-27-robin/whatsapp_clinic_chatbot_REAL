@@ -21,9 +21,15 @@
 5. Copy the complete contents of that file.
 6. Paste the contents into the Supabase SQL editor.
 7. Select `Run`.
-8. Open `Table Editor` and confirm these tables exist:
+8. For an existing database, run the migration in:
+   `supabase/migrations/202610150001_reclaim_expired_appointment_holds.sql`
+   (new databases should run it after `schema.sql` as well).
+   If Supabase still reports `PGRST202` after applying it, run
+   `NOTIFY pgrst, 'reload schema';` in the SQL Editor and retry.
+9. Open `Table Editor` and confirm these tables exist:
 
 ```text
+clinics
 patients
 conversations
 conversation_messages
@@ -36,6 +42,60 @@ human_handoffs
 
 The SQL enables Row Level Security and creates no public policies. This is
 intentional because the backend uses the server-only service-role key.
+
+## 2.1 Configure Each Clinic
+
+The `clinics` table now stores settings that used to live in `config.py`:
+
+```sql
+insert into clinics (
+    id,
+    name,
+    doctor_name,
+    doctor_specialty,
+    timezone,
+    working_days,
+    open_time,
+    close_time,
+    google_calendar_id,
+    whatsapp_phone_number_id,
+    knowledge_language,
+    appointment_duration_min,
+    slot_hold_minutes,
+    payment_receipt_required,
+    teleconsult_enabled
+) values (
+    'main-clinic',
+    'Main Clinic',
+    'Dr. Ayesha Malik',
+    'General Physician',
+    'Asia/Karachi',
+    '{0,2,4}',
+    '10:00',
+    '18:00',
+    'your-google-calendar-id',
+    'your-meta-phone-number-id',
+    'en',
+    30,
+    10,
+    true,
+    false
+);
+```
+
+Add one row per clinic. `whatsapp_phone_number_id` is how incoming Meta
+webhooks are routed to the correct clinic. The Google service account must have
+access to every calendar referenced by these rows.
+
+For clinic-specific RAG documents, add a file at:
+
+```text
+knowledge/<clinic_id>/clinic_faqs.md
+```
+
+The default `knowledge/clinic_faqs.md` remains the fallback for the configured
+development clinic only. Do not use it as shared production knowledge for
+multiple clinics.
 
 ## 3. Get the Backend Credentials
 
@@ -56,6 +116,12 @@ SUPABASE_KEY=your-service-role-key
 
 The `.env` file belongs beside `main.py` and must not be committed.
 
+`RAG_CACHE_SIGNING_KEY` is optional. To persist and reuse the FAISS vector cache,
+set it to a securely generated 32-byte random key (for example, generate 64 hex
+characters with Python's `secrets.token_hex(32)`) in the deployment environment.
+Without it, the app rebuilds the vector index in memory and does not trust a
+cache from `.rag_index`. Never store the signing key alongside the cache.
+
 ## 4. Install the Supabase Dependency
 
 From the project directory, run:
@@ -66,6 +132,15 @@ pip install -r requirements.txt
 
 The requirements file already includes `supabase`.
 
+Per-message OpenAI usage is written to the server log as `openai_message_usage`
+and saved internally in each assistant message's `metadata.llm_usage`; it is
+never appended to the WhatsApp reply. The rates below default to standard
+`gpt-5-nano` pricing per million tokens. If `CHAT_MODEL` changes, set the rates
+to the model's current input, cached-input, and output prices from the
+[OpenAI API pricing page](https://developers.openai.com/api/docs/pricing). The
+reported amount is an estimate from token usage; Meta's WhatsApp delivery fees
+are separate.
+
 ## 5. Configure the Remaining Services
 
 The agent also requires:
@@ -74,7 +149,11 @@ The agent also requires:
 CLINIC_ID=main-clinic
 OPENAI_API_KEY=your-openai-key
 CHAT_MODEL=gpt-5-nano
+OPENAI_INPUT_PRICE_PER_1M_USD=0.05
+OPENAI_CACHED_INPUT_PRICE_PER_1M_USD=0.005
+OPENAI_OUTPUT_PRICE_PER_1M_USD=0.40
 EMBEDDING_MODEL=text-embedding-3-small
+RAG_CACHE_SIGNING_KEY=optional-64-character-random-key
 
 GOOGLE_SERVICE_ACCOUNT_FILE=service_account.json
 GOOGLE_CALENDAR_ID=your-clinic-calendar-id
@@ -83,10 +162,17 @@ APPOINTMENT_DURATION_MIN=30
 WHATSAPP_VERIFY_TOKEN=choose-a-private-webhook-token
 WHATSAPP_ACCESS_TOKEN=your-meta-access-token
 WHATSAPP_PHONE_NUMBER_ID=your-whatsapp-phone-number-id
+META_APP_SECRET=your-meta-app-secret
 
 SLOT_HOLD_MINUTES=10
 PAYMENT_RECEIPT_REQUIRED=true
 ```
+
+Get `META_APP_SECRET` from your Meta app's **App settings → Basic → App
+Secret**. It is separate from the webhook verify token and WhatsApp access
+token. Keep it server-side and set it in the deployment environment. The POST
+webhook rejects requests with a missing or invalid `X-Hub-Signature-256`
+signature, and fails closed with HTTP 503 if this secret is not configured.
 
 ## 6. Verify the Database Connection
 
@@ -135,6 +221,6 @@ tool_call_logs
 - Add a database backup policy.
 - Add staff authentication for reviewing handoffs and receipts.
 - Add a storage bucket for receipt media with private access.
-- Add scheduled cleanup for expired appointment holds.
+- Apply the expired-hold migration so hold requests reclaim expired rows atomically.
 - Add monitoring for failed calendar/database transactions.
 - Test cancellation and rescheduling with real clinic policy.

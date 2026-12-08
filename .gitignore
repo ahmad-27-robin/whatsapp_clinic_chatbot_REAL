@@ -12,3 +12,12 @@ build/
 .DS_Store
 *.log
 node_modules/
+
+
+# Local environment and credential files
+.env*.json
+!package.json
+service_account*.json
+
+# Local scratch script
+free.py

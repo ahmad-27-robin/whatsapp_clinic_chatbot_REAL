@@ -3,6 +3,29 @@
 
 create extension if not exists pgcrypto;
 
+create table if not exists clinics (
+    id text primary key,
+    name text not null,
+    doctor_name text not null,
+    doctor_specialty text not null,
+    timezone text not null default 'Asia/Karachi',
+    working_days integer[] not null default '{0,2,4}',
+    open_time time not null default '10:00',
+    close_time time not null default '18:00',
+    google_calendar_id text not null,
+    whatsapp_phone_number_id text unique,
+    knowledge_language text not null default 'en',
+    appointment_duration_min integer not null default 30,
+    slot_hold_minutes integer not null default 10,
+    payment_receipt_required boolean not null default true,
+    teleconsult_enabled boolean not null default false,
+    enabled boolean not null default true,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now()
+);
+
+alter table clinics enable row level security;
+
 create table if not exists patients (
     id uuid primary key default gen_random_uuid(),
     clinic_id text not null,

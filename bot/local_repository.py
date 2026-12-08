@@ -5,12 +5,17 @@ from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
 import config
+from bot.clinic_profile import ClinicProfile
 
 
 class LocalRepository:
     """Same repository contract as Supabase, with no external credentials."""
 
-    def __init__(self):
+    def __init__(self, clinic_id: str | None = None):
+        self.clinic_id = clinic_id or config.CLINIC_ID
+        self.clinics = {
+            self.clinic_id: ClinicProfile.from_config(self.clinic_id)
+        }
         self.patients: Dict[str, Dict[str, Any]] = {}
         self.conversations: Dict[str, Dict[str, Any]] = {}
         self.messages: List[Dict[str, Any]] = []
@@ -20,10 +25,22 @@ class LocalRepository:
         self.tool_logs: List[Dict[str, Any]] = []
         self.handoffs: Dict[str, Dict[str, Any]] = {}
 
+    def get_clinic_profile(self) -> ClinicProfile:
+        return self.clinics[self.clinic_id]
+
+    def resolve_clinic_id(self, whatsapp_phone_number_id: str) -> Optional[str]:
+        return self.clinic_id
+
+    def get_whatsapp_account(self, clinic_id: str) -> Optional[Dict[str, Any]]:
+        return None
+
+    def list_staff(self, clinic_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        return []
+
     def get_or_create_patient(self, phone: str, full_name: Optional[str] = None) -> Dict[str, Any]:
         patient = self.patients.get(phone)
         if not patient:
-            patient = {"id": str(uuid4()), "clinic_id": config.CLINIC_ID, "phone_number": phone, "full_name": full_name}
+            patient = {"id": str(uuid4()), "clinic_id": self.clinic_id, "phone_number": phone, "full_name": full_name}
             self.patients[phone] = patient
         elif full_name:
             patient["full_name"] = full_name
@@ -41,7 +58,7 @@ class LocalRepository:
         if not conversation:
             conversation = {
                 "id": str(uuid4()),
-                "clinic_id": config.CLINIC_ID,
+                "clinic_id": self.clinic_id,
                 "phone_number": phone,
                 "patient_id": patient_id,
                 "pending_booking": {},
@@ -58,7 +75,7 @@ class LocalRepository:
                 return conversation
         raise RuntimeError("Conversation not found")
 
-    def list_messages(self, conversation_id: str, limit: int = 20) -> List[Dict[str, Any]]:
+    def list_messages(self, conversation_id: str, limit: int = 10) -> List[Dict[str, Any]]:
         rows = [row for row in self.messages if row["conversation_id"] == conversation_id]
         return rows[-limit:]
 
@@ -72,10 +89,36 @@ class LocalRepository:
     def message_exists(self, provider_message_id: str) -> bool:
         return any(row.get("provider_message_id") == provider_message_id for row in self.messages)
 
+    @staticmethod
+    def _as_utc(value: Any) -> datetime:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+
     def create_hold(self, values: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         now = datetime.now(timezone.utc)
+        # Mirror Supabase's opportunistic cleanup so local flows do not keep
+        # stale holds or reject a slot after its hold has expired.
+        expired_ids = [
+            hold_id for hold_id, hold in self.holds.items()
+            if self._as_utc(hold["expires_at"]) <= now
+        ]
+        for hold_id in expired_ids:
+            del self.holds[hold_id]
+
+        requested_slot = (
+            values.get("clinic_id", self.clinic_id),
+            self._as_utc(values["slot_start"]),
+            self._as_utc(values["slot_end"]),
+        )
         for hold in self.holds.values():
-            if hold["slot_start"] == values["slot_start"] and datetime.fromisoformat(hold["expires_at"]) > now:
+            existing_slot = (
+                hold.get("clinic_id", self.clinic_id),
+                self._as_utc(hold["slot_start"]),
+                self._as_utc(hold["slot_end"]),
+            )
+            if existing_slot == requested_slot:
                 return None
         hold = {"id": str(uuid4()), **values}
         self.holds[hold["id"]] = hold
@@ -94,7 +137,7 @@ class LocalRepository:
         now = datetime.now(timezone.utc)
         return [
             hold for hold in self.holds.values()
-            if datetime.fromisoformat(hold["expires_at"]) > now
+            if self._as_utc(hold["expires_at"]) > now
         ]
 
     def create_appointment(self, values: Dict[str, Any]) -> Dict[str, Any]:

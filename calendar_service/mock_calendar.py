@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta
 from typing import Dict, List
+from zoneinfo import ZoneInfo
 import config
+from bot.clinic_profile import ClinicProfile
 from calendar_service.base import CalendarService
 
 
@@ -10,8 +12,11 @@ class MockCalendar(CalendarService):
     can test the full booking conversation without any Google account.
     """
 
-    def __init__(self):
-        now = datetime.now().replace(minute=0, second=0, microsecond=0)
+    def __init__(self, profile: ClinicProfile):
+        self.profile = profile
+        now = datetime.now(
+            ZoneInfo(self.profile.timezone)
+        ).replace(minute=0, second=0, microsecond=0)
         # Generate slots for the next three configured working days.
         self._slots: Dict[str, List[datetime]] = {}
         for service in ["general consultation", "dental checkup", "skin consultation"]:
@@ -20,15 +25,15 @@ class MockCalendar(CalendarService):
             working_days = 0
             while working_days < 3:
                 day += timedelta(days=1)
-                if day.weekday() not in config.CLINIC_WORKING_DAYS:
+                if day.weekday() not in self.profile.working_days:
                     continue
-                open_hour, open_minute = (int(part) for part in config.CLINIC_OPEN_TIME.split(":"))
-                close_hour, close_minute = (int(part) for part in config.CLINIC_CLOSE_TIME.split(":"))
+                open_hour, open_minute = (int(part) for part in self.profile.open_time.split(":"))
+                close_hour, close_minute = (int(part) for part in self.profile.close_time.split(":"))
                 candidate = day.replace(hour=open_hour, minute=open_minute)
                 close = day.replace(hour=close_hour, minute=close_minute)
-                while candidate + timedelta(minutes=config.APPOINTMENT_DURATION_MIN) <= close:
+                while candidate + timedelta(minutes=self.profile.appointment_duration_min) <= close:
                     slots.append(candidate)
-                    candidate += timedelta(minutes=config.APPOINTMENT_DURATION_MIN)
+                    candidate += timedelta(minutes=self.profile.appointment_duration_min)
                 working_days += 1
             self._slots[service.lower()] = slots
         self._booked: Dict[str, dict] = {}

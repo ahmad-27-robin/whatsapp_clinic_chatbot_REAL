@@ -184,6 +184,10 @@ class ClinicProfileInput(BaseModel):
     pass
 
 
+class StaffContactInput(BaseModel):
+    pass
+
+
 class SlotSearchInput(BaseModel):
     service: str = Field(min_length=2)
     date_from: Optional[str] = None
